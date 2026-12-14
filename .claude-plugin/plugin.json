@@ -1,8 +1,13 @@
 {
   "name": "worktree-overlap",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Warns before Claude edits a file that another git worktree has already changed.",
-  "author": { "name": "nikiz8485" },
+  "author": {
+    "name": "nikiz8485"
+  },
   "repository": "https://github.com/nikiz8485/worktree-overlap",
-  "license": "MIT"
+  "license": "MIT",
+  "network": {
+    "hosts": []
+  }
 }
