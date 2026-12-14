@@ -1,0 +1,17 @@
+{
+  "description": "Warn before editing a file that another git worktree has already changed",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|MultiEdit|Write|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/worktree-overlap.js\" hook claude",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

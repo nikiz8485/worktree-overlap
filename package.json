@@ -1,0 +1,16 @@
+{
+  "name": "worktree-overlap",
+  "version": "0.1.0",
+  "description": "Warn before an agent edits a file that another git worktree has already changed.",
+  "type": "module",
+  "bin": { "worktree-overlap": "bin/worktree-overlap.js" },
+  "main": "src/index.js",
+  "engines": { "node": ">=20" },
+  "files": ["bin", "src", "hooks", ".claude-plugin", "README.md", "CHANGELOG.md", "LICENSE"],
+  "scripts": { "test": "node --test" },
+  "keywords": ["git", "worktree", "claude-code", "ai-agents", "merge-conflicts", "hook", "pre-commit"],
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/nikiz8485/worktree-overlap.git" },
+  "bugs": { "url": "https://github.com/nikiz8485/worktree-overlap/issues" },
+  "homepage": "https://github.com/nikiz8485/worktree-overlap#readme"
+}
