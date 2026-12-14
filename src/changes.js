@@ -1,7 +1,7 @@
 import { git } from './git.js';
 
 /**
- * @typedef {{status: 'added'|'deleted'|'modified', ranges: [number, number][]}} FileChange
+ * @typedef {{status: 'added'|'deleted'|'modified', ranges: [number, number][], planned?: [number, number][]}} FileChange
  */
 
 /**
@@ -19,6 +19,39 @@ export function parseRanges(diff) {
     out.push([start, count === 0 ? start : start + count - 1]);
   }
   return out;
+}
+
+/**
+ * Map line ranges from the current file (worktree coordinates) back to merge-base coordinates,
+ * using this worktree's own `git diff -U0` hunks against the merge-base.
+ * A line after a hunk shifts by (oldCount - newCount) of every earlier hunk;
+ * a line inside a hunk maps to that hunk's whole base range.
+ * @param {string} worktreePath
+ * @param {string} base
+ * @param {string} file repo-relative path
+ * @param {[number, number][]} ranges
+ * @returns {[number, number][]}
+ */
+export function mapToBase(worktreePath, base, file, ranges) {
+  const mb = git(worktreePath, ['merge-base', base, 'HEAD']).trim();
+  const diff = git(worktreePath, ['diff', '-U0', '--no-renames', mb, '--', file]);
+  const hunks = [...diff.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)].map((m) => ({
+    oldStart: Number(m[1]),
+    oldCount: m[2] === undefined ? 1 : Number(m[2]),
+    newStart: Number(m[3]),
+    newCount: m[4] === undefined ? 1 : Number(m[4]),
+  }));
+  const at = (n) => {
+    let shift = 0;
+    for (const h of hunks) {
+      // For a pure deletion (newCount 0) newStart is the line before it, so it ends at newStart.
+      const newEnd = h.newCount ? h.newStart + h.newCount - 1 : h.newStart;
+      if (newEnd < n) shift += h.oldCount - h.newCount;
+      else if (h.newCount && h.newStart <= n) return [h.oldStart, h.oldCount ? h.oldStart + h.oldCount - 1 : h.oldStart];
+    }
+    return [n + shift, n + shift];
+  };
+  return ranges.map(([a, b]) => [at(a)[0], at(b)[1]]);
 }
 
 /**

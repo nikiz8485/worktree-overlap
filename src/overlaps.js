@@ -3,7 +3,7 @@ import path from 'node:path';
 import { git } from './git.js';
 import { matcher } from './glob.js';
 import { baseRef, currentWorktree, realish, worktrees } from './worktrees.js';
-import { changes } from './changes.js';
+import { changes, mapToBase } from './changes.js';
 
 /** Ranges closer than this many lines are treated as one conflict region. */
 export const CLOSE_LINES = 3;
@@ -18,7 +18,8 @@ const RANK = { 'same-file': 1, 'hot-file': 2, 'conflict-likely': 3 };
 
 /**
  * @typedef {{base?: string, hotFiles: string[], ignore: string[]}} Config
- * @typedef {{path: string, branch: string|null, name: string, status: string, ranges: [number, number][], self?: boolean}} OverlapSide
+ * @typedef {{status: 'modified'|'added', ranges: [number, number][]}} Planned lines the pending edit touches, in the current file's coordinates
+ * @typedef {{path: string, branch: string|null, name: string, status: string, ranges: [number, number][], self?: boolean, planned?: [number, number][]}} OverlapSide
  * @typedef {{file: string, worktrees: OverlapSide[], level: 'conflict-likely'|'hot-file'|'same-file'}} Overlap
  */
 
@@ -44,10 +45,11 @@ const rangesClose = (as, bs) => as.some((a) => bs.some((b) => close(a, b)));
 /**
  * Compare worktrees pairwise.
  * @param {string} repoDir any directory inside a worktree
- * @param {{base?: string, only?: string, files?: string[], assume?: boolean, worktrees?: import('./worktrees.js').Worktree[]}} [opts]
+ * @param {{base?: string, only?: string, files?: string[], assume?: boolean, planned?: Map<string, Planned>, worktrees?: import('./worktrees.js').Worktree[]}} [opts]
  *   only: report only pairs that involve this worktree path.
  *   files: repo-relative posix paths to limit the comparison to.
  *   assume: with only+files, treat the files as touched by `only` even if it has not changed them yet (the hook case).
+ *   planned: with assume, the lines a pending edit touches per file (repo-relative path); mapped to base coordinates.
  * @returns {Overlap[]}
  */
 export function overlaps(repoDir, opts = {}) {
@@ -66,7 +68,18 @@ export function overlaps(repoDir, opts = {}) {
     const map = changes(w.path, base, { files });
     for (const f of map.keys()) if (ignored(f)) map.delete(f);
     const self = only !== null && realish(w.path) === only;
-    if (self && opts.assume && files) for (const f of files) if (!map.has(f)) map.set(f, { status: 'modified', ranges: [] });
+    if (self && opts.assume && files) {
+      for (const f of files) {
+        const p = opts.planned?.get(f);
+        const had = map.has(f);
+        if (!had) map.set(f, { status: p?.status === 'added' ? 'added' : 'modified', ranges: [] });
+        const c = map.get(f);
+        if (c.status !== 'modified' || !p?.ranges.length) continue;
+        c.planned = p.ranges;
+        // Our own changes shift line numbers; an untouched file already has base coordinates.
+        c.ranges = [...c.ranges, ...(had ? mapToBase(w.path, base, f, p.ranges) : p.ranges)];
+      }
+    }
     return { w, map, self };
   });
 
@@ -97,6 +110,7 @@ export function overlaps(repoDir, opts = {}) {
         const c = s.map.get(file);
         const side = { path: s.w.path, branch: s.w.branch, name: s.w.branch ?? path.relative(path.dirname(wts[0].path), s.w.path), status: c.status, ranges: c.ranges };
         if (s.self) side.self = true;
+        if (c.planned) side.planned = c.planned;
         return side;
       }),
     });
@@ -109,7 +123,8 @@ export function overlaps(repoDir, opts = {}) {
  * Used by `check`, `pre-commit` and the hook.
  * @param {string} cwd
  * @param {string[]} paths
- * @param {{base?: string}} [opts]
+ * @param {{base?: string, planned?: Map<string, Planned>}} [opts]
+ *   planned: lines each pending edit touches, keyed by path (absolute or relative to cwd, like `paths`).
  * @returns {Overlap[]}
  */
 export function overlapsForPaths(cwd, paths, opts = {}) {
@@ -119,12 +134,18 @@ export function overlapsForPaths(cwd, paths, opts = {}) {
   if (!cur) return [];
   const root = realish(cur.path);
   const files = [];
-  for (const p of paths) {
+  const toRel = (p) => {
     const rel = path.relative(root, realish(path.resolve(cwd, p)));
-    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) files.push(rel.split(path.sep).join('/'));
+    return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel.split(path.sep).join('/') : null;
+  };
+  for (const p of paths) {
+    const rel = toRel(p);
+    if (rel) files.push(rel);
   }
   if (!files.length) return [];
-  return overlaps(cwd, { ...opts, worktrees: wts, only: cur.path, files, assume: true });
+  const planned = new Map();
+  for (const [p, v] of opts.planned ?? []) planned.set(toRel(p), v);
+  return overlaps(cwd, { ...opts, planned, worktrees: wts, only: cur.path, files, assume: true });
 }
 
 /** Staged paths of the current worktree, as absolute paths. Must run with the hook's GIT_* variables intact. */

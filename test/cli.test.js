@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { makeRepo, sh, write, editLine } from '../testlib/repo.js';
+import { makeRepo, sh, write, editLine, lines } from '../testlib/repo.js';
 
 const BIN = fileURLToPath(new URL('../bin/worktree-overlap.js', import.meta.url));
 const repos = [];
@@ -139,4 +139,75 @@ test('hook: single worktree is silent', () => {
   repos.push(r);
   const out = run(r.dir, ['hook', 'claude'], { input: payload({ tool_name: 'Edit', tool_input: { file_path: 'src/a.js' }, cwd: r.dir }) });
   assert.deepEqual([out.code, out.out], [0, '']);
+});
+
+/** a = current worktree, b changed src/a.js line 14 (committed); returns the hook result for a tool call in a */
+function lineScenario() {
+  const r = makeRepo();
+  repos.push(r);
+  const a = r.add('feature-login');
+  const b = r.add('fix-cache');
+  editLine(b, 'src/a.js', 14, 'B', true);
+  const hook = (tool_name, tool_input) => {
+    const out = run(a, ['hook', 'claude'], { input: payload({ tool_name, tool_input: { file_path: path.join(a, 'src/a.js'), ...tool_input }, cwd: a }) }).out;
+    return out ? JSON.parse(out).hookSpecificOutput.additionalContext : '';
+  };
+  return { r, a, b, hook };
+}
+
+test('hook: Edit on the lines the other worktree changed is conflict-likely and names the lines', () => {
+  const { hook } = lineScenario();
+  const w = hook('Edit', { old_string: 'line 13\nline 14\n', new_string: 'x\n' });
+  assert.match(w, /about to edit lines 13-14.*fix-cache \(line 14\).*conflict-likely/);
+});
+
+test('hook: Edit far away is same-file; unknown old_string falls back silently', () => {
+  const { hook } = lineScenario();
+  assert.match(hook('Edit', { old_string: 'line 2\n', new_string: 'x' }), /about to edit line 2.*same-file/);
+  assert.match(hook('Edit', { old_string: 'not in the file', new_string: 'x' }), /fix-cache \(line 14\)\. Level: same-file/);
+  assert.doesNotMatch(hook('Edit', { old_string: 'not in the file', new_string: 'x' }), /about to edit/);
+});
+
+test('hook: replace_all uses every occurrence, otherwise only the first', () => {
+  const r = makeRepo({ files: { 'src/a.js': lines(30).replace('line 14', 'line 1') } });
+  repos.push(r);
+  const a = r.add('a');
+  const b = r.add('b');
+  editLine(b, 'src/a.js', 14, 'B');
+  const call = (replace_all) => JSON.parse(run(a, ['hook', 'claude'], { input: payload({ tool_name: 'Edit', tool_input: { file_path: 'src/a.js', old_string: 'line 1\n', new_string: 'x\n', replace_all }, cwd: a }) }).out).hookSpecificOutput.additionalContext;
+  assert.match(call(false), /same-file/);
+  assert.match(call(true), /about to edit lines? .*14.*conflict-likely/);
+});
+
+test('hook: MultiEdit collects all edits', () => {
+  const { hook } = lineScenario();
+  const w = hook('MultiEdit', { edits: [{ old_string: 'line 2\n', new_string: 'x\n' }, { old_string: 'line 16', new_string: 'y' }] });
+  assert.match(w, /about to edit lines 2, 16.*conflict-likely/);
+});
+
+test('hook: Write on an existing file covers the whole file; on a new file the added logic applies', () => {
+  const { a, b, hook } = lineScenario();
+  assert.match(hook('Write', { content: 'x' }), /about to edit lines 1-30.*conflict-likely/);
+  write(b, 'new.txt', '1\n');
+  const w = run(a, ['hook', 'claude'], { input: payload({ tool_name: 'Write', tool_input: { file_path: path.join(a, 'new.txt'), content: 'x' }, cwd: a }) });
+  assert.match(w.out, /new\.txt.*fix-cache \(added\).*conflict-likely/);
+  const lone = run(a, ['hook', 'claude'], { input: payload({ tool_name: 'Write', tool_input: { file_path: path.join(a, 'unknown.txt'), content: 'x' }, cwd: a }) });
+  assert.equal(lone.out, '');
+});
+
+test('hook: our own earlier changes above the target shift the line numbers back to base', () => {
+  const { a, hook } = lineScenario();
+  // three lines inserted at the top: every base line n is now line n + 3
+  write(a, 'src/a.js', 'p\nq\nr\n' + fs.readFileSync(path.join(a, 'src/a.js'), 'utf8'));
+  // current line 13 is base line 10, 4 away from base 14; unmapped it would look close (13 vs 14)
+  assert.match(hook('Edit', { old_string: 'line 10\n', new_string: 'x\n' }), /about to edit line 13.*same-file/);
+  assert.match(hook('Edit', { old_string: 'line 11\n', new_string: 'x\n' }), /about to edit line 14.*conflict-likely/);
+});
+
+test('check --lines: planned lines decide the level; bad values are usage errors', () => {
+  const { a } = lineScenario();
+  assert.match(run(a, ['check', 'src/a.js', '--lines', '13-14,2']).out, /conflict-likely/);
+  assert.match(run(a, ['check', 'src/a.js', '--lines=1-2']).out, /same-file/);
+  assert.match(run(a, ['check', 'src/a.js', '--lines', '1-2', '--json']).out, /"planned"/);
+  for (const bad of ['', 'x', '0-3', '5-2']) assert.equal(run(a, ['check', 'src/a.js', '--lines', bad]).code, 2, bad);
 });

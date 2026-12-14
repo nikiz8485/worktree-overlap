@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { makeRepo, sh, write, editLine, lines } from '../testlib/repo.js';
-import { parseWorktrees, worktrees, baseRef, changes, parseRanges, overlaps, overlapsForPaths, matcher } from '../src/index.js';
+import { parseWorktrees, worktrees, baseRef, changes, parseRanges, mapToBase, overlaps, overlapsForPaths, matcher } from '../src/index.js';
 
 const repos = [];
 const mk = (o) => { const r = makeRepo(o); repos.push(r); return r; };
@@ -153,6 +153,32 @@ test('overlapsForPaths: other worktree changed a file the current one has not to
   assert.deepEqual(overlapsForPaths(a, ['src/b.js']), []);
   assert.deepEqual(overlapsForPaths(a, [path.join(a, 'src/a.js')]).length, 1);
   assert.deepEqual(overlapsForPaths(a, ['/definitely/outside.js']), []);
+});
+
+test('overlapsForPaths: planned ranges are mapped through our own changes', () => {
+  const r = mk();
+  const a = r.add('a');
+  const b = r.add('b');
+  editLine(b, 'src/a.js', 20, 'B');
+  const call = (n) => overlapsForPaths(a, ['src/a.js'], { planned: new Map([['src/a.js', { status: 'modified', ranges: [[n, n]] }]]) })[0];
+  assert.equal(call(20).level, 'conflict-likely');
+  assert.equal(call(5).level, 'same-file');
+  // we delete 2 lines at the top: new line 18 is base line 20; then insert 4 lines: new line 22 is base 20
+  write(a, 'src/a.js', lines(30).split('\n').slice(2).join('\n'));
+  assert.equal(call(18).level, 'conflict-likely');
+  assert.equal(call(17).level, 'conflict-likely'); // within 3 lines
+  assert.equal(call(10).level, 'same-file');
+});
+
+test('mapToBase: shifts after hunks, maps lines inside a hunk to its base range', () => {
+  const r = mk();
+  const a = r.add('a');
+  const text = lines(30).split('\n');
+  text.splice(4, 0, 'n1', 'n2'); // insert 2 after base line 4
+  text.splice(12, 3); // delete 3 lines (base 11-13)
+  write(a, 'src/a.js', text.join('\n'));
+  // new: 1-4 same, 5-6 inserted, 7.. = base 5.., after the deletion shift is -1
+  assert.deepEqual(mapToBase(a, 'main', 'src/a.js', [[2, 2], [5, 6], [7, 7], [20, 22]]), [[2, 2], [4, 4], [5, 5], [21, 23]]);
 });
 
 test('glob matcher', () => {

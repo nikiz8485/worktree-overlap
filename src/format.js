@@ -30,6 +30,8 @@ export function formatReport(list) {
 /** One-file warning for the Claude Code hook. Only lists the other worktrees. */
 export function formatWarning(o) {
   const others = o.worktrees.filter((s) => !s.self).map((s) => `${s.name} (${describeSide(s)})`).join('; ');
-  return `worktree-overlap: ${o.file} was already changed in another worktree: ${others}. Level: ${o.level}. ` +
+  const plan = o.worktrees.find((s) => s.self)?.planned;
+  const lead = plan ? `${o.file}: you are about to edit ${describeSide({ status: 'modified', ranges: plan })}, already changed in another worktree: ` : `${o.file} was already changed in another worktree: `;
+  return `worktree-overlap: ${lead}${others}. Level: ${o.level}. ` +
     'Coordinate with that work or edit different lines; run `worktree-overlap status` for the full picture.';
 }

@@ -1,6 +1,6 @@
 {
   "name": "worktree-overlap",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Warn before an agent edits a file that another git worktree has already changed.",
   "type": "module",
   "bin": { "worktree-overlap": "bin/worktree-overlap.js" },

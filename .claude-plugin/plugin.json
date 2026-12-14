@@ -1,6 +1,6 @@
 {
   "name": "worktree-overlap",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Warns before Claude edits a file that another git worktree has already changed.",
   "author": {
     "name": "nikiz8485"

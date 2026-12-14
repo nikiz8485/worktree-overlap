@@ -9,12 +9,13 @@ const HELP = `worktree-overlap - warn when git worktrees change the same files
 
 Usage:
   worktree-overlap [status] [--base <ref>] [--json] [--strict]
-  worktree-overlap check <file...> [--base <ref>] [--json] [--strict]
+  worktree-overlap check <file...> [--lines <a-b,...>] [--base <ref>] [--json] [--strict]
   worktree-overlap pre-commit [--base <ref>] [--strict]
   worktree-overlap hook claude
 
 Options:
   --base <ref>  compare against this ref (default: origin/HEAD, main, master)
+  --lines <a-b,...>  with check: lines you are about to edit (e.g. 12-14,40), in the current file's numbering
   --json        machine-readable output
   --strict      exit 1 when overlaps are found (otherwise always 0)
   -h, --help    show this help
@@ -27,7 +28,7 @@ Environment: WORKTREE_OVERLAP_MODE=ask makes the Claude Code hook ask for confir
 class UsageError extends Error {}
 
 function parse(argv) {
-  const o = { cmd: null, args: [], base: undefined, json: false, strict: false };
+  const o = { cmd: null, args: [], base: undefined, lines: undefined, json: false, strict: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '-h' || a === '--help') o.help = true;
@@ -38,6 +39,14 @@ function parse(argv) {
       const v = a === '--base' ? argv[++i] : a.slice(7);
       if (!v) throw new UsageError('--base needs a value');
       o.base = v;
+    } else if (a === '--lines' || a.startsWith('--lines=')) {
+      const v = a === '--lines' ? argv[++i] : a.slice(8);
+      o.lines = (v ?? '').split(',').map((part) => {
+        const m = /^(\d+)(?:-(\d+))?$/.exec(part);
+        const range = m && [Number(m[1]), Number(m[2] ?? m[1])];
+        if (!range || range[0] < 1 || range[0] > range[1]) throw new UsageError(`--lines needs ranges like 12-14,40, got "${v ?? ''}"`);
+        return range;
+      });
     } else if (a.startsWith('-') && a !== '-') throw new UsageError(`unknown option ${a}`);
     else if (o.cmd === null) o.cmd = a;
     else o.args.push(a);
@@ -66,8 +75,9 @@ function main(argv) {
       return report(overlaps(cwd, { base: o.base }), o);
     case 'check':
       if (!o.args.length) throw new UsageError('check needs at least one file');
-      return report(overlapsForPaths(cwd, o.args, { base: o.base }), o);
+      return report(overlapsForPaths(cwd, o.args, { base: o.base, planned: o.lines && new Map(o.args.map((f) => [f, { status: 'modified', ranges: o.lines }])) }), o);
     case 'pre-commit': {
+      if (o.lines) throw new UsageError('--lines only works with check');
       const list = overlapsForPaths(cwd, stagedPaths(cwd), { base: o.base });
       if (list.length) process.stderr.write('worktree-overlap: staged files also changed in other worktrees\n' + formatReport(list));
       return o.strict && list.length ? 1 : 0;
